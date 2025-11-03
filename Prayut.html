@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>เว็บแคชเชียร์ครบวงจร</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<script src="https://unpkg.com/html5-qrcode"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+</head>
+<body class="bg-gray-100 text-gray-800">
+<div class="container mx-auto p-4">
+<h1 class="text-3xl font-bold text-center mb-4">เว็บแคชเชียร์ครบวงจร</h1>
+
+<div class="flex flex-col md:flex-row gap-6">
+
+<!-- สแกน QR + ตะกร้า -->
+<div class="md:w-1/2 bg-white p-4 rounded shadow">
+<h2 class="text-xl font-semibold mb-2">สแกนสินค้า</h2>
+<div id="reader" class="mb-4"></div>
+
+<div class="flex gap-2 mb-2">
+<input type="text" id="searchCart" placeholder="ค้นหาในตะกร้า..." class="border p-1 rounded flex-1">
+<button onclick="sortCart('name')" class="bg-gray-300 px-2 py-1 rounded">ชื่อ</button>
+<button onclick="sortCart('price')" class="bg-gray-300 px-2 py-1 rounded">ราคา</button>
+</div>
+
+<table class="table-auto w-full text-left mb-2">
+<thead><tr><th>สินค้า</th><th>ราคา</th><th>จำนวน</th></tr></thead>
+<tbody id="cart"></tbody>
+</table>
+<p class="text-right font-bold">รวม: <span id="total">0</span> บาท</p>
+<select id="payment_method" class="border p-1 rounded mb-2">
+<option value="cash">เงินสด</option>
+<option value="qr">สแกน QR</option>
+</select>
+<button onclick="checkout()" class="bg-blue-500 text-white px-4 py-2 rounded hover:bg-blue-600">จ่ายเงิน</button>
+</div>
+
+<!-- สินค้า + รายงาน -->
+<div class="md:w-1/2 bg-white p-4 rounded shadow">
+<h2 class="text-xl font-semibold mb-2">จัดการสินค้า</h2>
+<div class="flex flex-col gap-1 mb-4">
+<input id="pname" placeholder="ชื่อสินค้า" class="border p-1 w-full rounded">
+<input id="pprice" type="number" placeholder="ราคา" class="border p-1 w-full rounded">
+<input id="pstock" type="number" placeholder="สต็อก" class="border p-1 w-full rounded">
+<input id="pbarcode" placeholder="บาร์โค้ด" class="border p-1 w-full rounded">
+<button onclick="addProduct()" class="bg-green-500 text-white px-4 py-2 rounded hover:bg-green-600">เพิ่มสินค้า</button>
+</div>
+
+<div class="flex gap-2 mb-2">
+<input type="text" id="searchProduct" placeholder="ค้นหาสินค้า..." class="border p-1 rounded flex-1" oninput="renderProductCards()">
+<button onclick="sortProducts('name')" class="bg-gray-300 px-2 py-1 rounded">ชื่อ</button>
+<button onclick="sortProducts('price')" class="bg-gray-300 px-2 py-1 rounded">ราคา</button>
+<button onclick="sortProducts('stock')" class="bg-gray-300 px-2 py-1 rounded">สต็อก</button>
+</div>
+
+<div id="productCards" class="grid grid-cols-1 sm:grid-cols-2 gap-4 mb-4"></div>
+
+<h2 class="text-xl font-semibold mt-4 mb-2">รายงานยอดขาย</h2>
+<canvas id="salesChart" width="300" height="200"></canvas>
+</div>
+
+</div>
+</div>
+
+<script>
+let cart=[], total=0;
+function loadProducts(){return JSON.parse(localStorage.getItem('products')||'[]');}
+function saveProducts(products){localStorage.setItem('products',JSON.stringify(products));}
+function loadSales(){return JSON.parse(localStorage.getItem('sales')||'[]');}
+function saveSales(sales){localStorage.setItem('sales',JSON.stringify(sales));}
+
+// -------- Product Card Management ----------
+let productSortKey=null;
+let productSortAsc=true;
+
+function renderProductCards(){
+    let products=loadProducts();
+    const search=document.getElementById('searchProduct').value.toLowerCase();
+    if(search) products=products.filter(p=>p.name.toLowerCase().includes(search)||p.barcode.includes(search));
+    if(productSortKey) products.sort((a,b)=>(a[productSortKey]>b[productSortKey]?1:-1)*(productSortAsc?1:-1));
+    const container=document.getElementById('productCards');
+    container.innerHTML='';
+    products.forEach(p=>{
+        const card=document.createElement('div');
+        card.className='bg-gray-100 p-2 rounded shadow flex flex-col gap-1';
+        card.innerHTML=`
+<input type="text" value="${p.name}" class="border p-1 rounded" onchange="updateProduct('${p.barcode}','name',this.value)">
+<input type="number" value="${p.price}" class="border p-1 rounded" onchange="updateProduct('${p.barcode}','price',parseFloat(this.value))">
+<input type="number" value="${p.stock}" class="border p-1 rounded" onchange="updateProduct('${p.barcode}','stock',parseInt(this.value))">
+<p class="text-sm">Barcode: ${p.barcode}</p>
+<button class="bg-red-500 text-white px-2 py-1 rounded" onclick="deleteProduct('${p.barcode}')">ลบ</button>
+<button class="bg-blue-500 text-white px-2 py-1 rounded" onclick="addToCart(p)">ใส่ตะกร้า</button>`;
+        container.appendChild(card);
+    });
+}
+function addProduct(){
+    const name=document.getElementById('pname').value;
+    const price=parseFloat(document.getElementById('pprice').value);
+    const stock=parseInt(document.getElementById('pstock').value);
+    const barcode=document.getElementById('pbarcode').value;
+    if(!name||isNaN(price)||isNaN(stock)||!barcode){alert('กรอกข้อมูลไม่ครบ');return;}
+    let products=loadProducts();
+    if(products.find(p=>p.barcode===barcode)){alert('บาร์โค้ดมีอยู่แล้ว');return;}
+    products.push({name,price,stock,barcode}); saveProducts(products); renderProductCards();
+}
+function updateProduct(barcode,key,value){
+    let products=loadProducts(); const p=products.find(p=>p.barcode===barcode);
+    if(p){p[key]=value; saveProducts(products);}
+}
+function deleteProduct(barcode){
+    if(confirm('ลบสินค้านี้?')){
+        let products=loadProducts().filter(p=>p.barcode!==barcode); saveProducts(products); renderProductCards();
+    }
+}
+function sortProducts(key){if(productSortKey===key) productSortAsc=!productSortAsc; else {productSortKey=key;productSortAsc=true;} renderProductCards();}
+
+// -------- Cart ----------
+let cartSortKey=null; let cartSortAsc=true;
+function addToCart(product){
+    let p=cart.find(i=>i.barcode===product.barcode);
+    if(p){p.qty+=1;}else{cart.push({...product,qty:1});}
+    renderCart();
+}
+function renderCart(){
+    const search=document.getElementById('searchCart').value.toLowerCase();
+    let displayCart=[...cart];
+    if(search) displayCart=displayCart.filter(c=>c.name.toLowerCase().includes(search)||c.barcode.includes(search));
+    if(cartSortKey) displayCart.sort((a,b)=>(a[cartSortKey]>b[cartSortKey]?1:-1)*(cartSortAsc?1:-1));
+    const tbody=document.getElementById('cart'); tbody.innerHTML='';
+    total=0; displayCart.forEach(i=>{
+        tbody.innerHTML+=`<tr><td>${i.name}</td><td>${i.price}</td><td>${i.qty}</td></tr>`; total+=i.price*i.qty;
+    });
+    document.getElementById('total').innerText=total.toFixed(2);
+}
+function sortCart(key){if(cartSortKey===key) cartSortAsc=!cartSortAsc; else {cartSortKey=key;cartSortAsc=true;} renderCart();}
+
+function checkout(){
+    if(cart.length===0){alert('ไม่มีสินค้า'); return;}
+    const method=document.getElementById('payment_method').value;
+    const sales=loadSales();
+    sales.push({datetime:new Date().toISOString(),items:cart,total,method});
+    saveSales(sales); generatePDF(cart,total,method); cart=[]; renderCart(); renderProductCards(); renderSalesChart();
+}
+
+// -------- PDF ----------
+function generatePDF(items,total,method){
+    const { jsPDF }=window.jspdf; const doc=new jsPDF();
+    doc.setFontSize(16); doc.text("ใบเสร็จร้านค้า",20,20); let y=40;
+    items.forEach(i=>{doc.text(`${i.name} x${i.qty} - ${i.price*i.qty} บาท`,20,y); y+=10;});
+    doc.text(`รวม: ${total.toFixed(2)} บาท`,20,y+10); doc.text(`วิธีชำระ: ${method}`,20,y+20);
+    doc.text(`วันที่: ${new Date().toLocaleString()}`,20,y+30); doc.save(`receipt_${Date.now()}.pdf`);
+}
+
+// -------- QR Scanner ----------
+function onScanSuccess(decodedText,decodedResult){
+    const p=loadProducts().find(p=>p.barcode===decodedText);
+    if(p){addToCart(p);}else{alert('ไม่พบสินค้า');}
+}
+new Html5QrcodeScanner("reader",{fps:10,qrbox:250}).render(onScanSuccess);
+
+// -------- Sales Chart ----------
+function renderSalesChart(){
+    const sales=loadSales();
+    const labels=sales.map(s=>new Date(s.datetime).toLocaleString());
+    const totals=sales.map(s=>s.total);
+    const ctx=document.getElementById('salesChart').getContext('2d');
+    if(window.salesChart) window.salesChart.destroy();
+    window.salesChart=new Chart(ctx,{type:'line',data:{labels,datasets:[{label:'
